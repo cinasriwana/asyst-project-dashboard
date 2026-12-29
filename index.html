@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>IT Project Monitoring Dashboard – PT Aero Systems Indonesia (ASYST)</title>
+  <meta name="description" content="Prototype dashboard monitoring dan analisis portofolio proyek IT berbasis Weekly Report Project ASYST.">
+  <link rel="icon" type="image/png" sizes="64x64" href="assets/images/favicon.png">
+  <link rel="apple-touch-icon" href="assets/images/favicon-180.png">
+  <link rel="stylesheet" href="css/fonts.css">
+  <link rel="stylesheet" href="css/styles.css">
+  <link rel="stylesheet" href="css/login.css">
+  <link rel="stylesheet" href="css/interactive.css">
+</head>
+<body>
+
+  <!-- MEMERIKSA SESI: tampil sampai status sesi Supabase diketahui, agar layar login tidak berkedip -->
+  <div id="auth-loading" class="auth-loading" role="status" aria-live="polite">
+    <img src="assets/images/asyst-mark.png" alt="" class="auth-loading-mark">
+    <div class="auth-loading-bar"><span></span></div>
+    <p id="auth-loading-text">Memeriksa sesi…</p>
+  </div>
+
+  <!-- MASUK (tampilan: js/login.js, proses akun: js/auth.js) -->
+  <div id="login-screen" data-role="po" hidden>
+    <svg class="auth-waves" id="auth-waves" preserveAspectRatio="none" aria-hidden="true">
+      <defs><clipPath id="wv-clip"><path id="wv-region"/></clipPath></defs>
+      <path id="wv-base"/>
+      <g clip-path="url(#wv-clip)"><path class="wv"/><path class="wv"/><path class="wv"/><path class="wv"/><path class="wv"/></g>
+    </svg>
+    <div class="auth-copy" id="auth-copy" aria-live="polite"></div>
+    <main class="auth-side"><div class="auth-card" id="auth-card">
+      <img class="auth-logo" src="assets/images/asyst-logo-ui.png" alt="ASYST – Garuda Indonesia Group">
+      <h2>Masuk ke dashboard</h2>
+
+      <fieldset class="auth-roles">
+        <legend>Masuk sebagai</legend>
+        <div class="role-track">
+          <label><input type="radio" name="auth-role" value="po" checked><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16zM13 7l4 4"/></svg>Project Officer</label>
+          <label><input type="radio" name="auth-role" value="viewer"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>Viewer</label>
+        </div>
+      </fieldset>
+
+      <div id="login-notice" class="login-notice" role="status" aria-live="polite"></div>
+      <div id="login-error" class="login-error" role="alert" aria-live="assertive"></div>
+
+      <form id="login-form" class="login-form">
+        <div class="login-field">
+          <label for="login-username">Username</label>
+          <div class="login-in"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-7 8-7s8 3 8 7"/></svg>
+            <input type="text" id="login-username" placeholder="Masukkan username" autocomplete="username" required autocapitalize="none" spellcheck="false">
+          </div>
+        </div>
+        <div class="login-field">
+          <label for="login-password">Password</label>
+          <div class="login-in pw"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="3"/><path d="M8 11V8a4 4 0 018 0v3"/></svg>
+            <input type="password" id="login-password" placeholder="Masukkan password" autocomplete="current-password" required>
+            <button type="button" id="toggle-password" class="toggle-password" aria-label="Lihat password" aria-pressed="false"><svg id="eye-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg></button>
+          </div>
+        </div>
+        <button type="submit" class="login-button">Masuk</button>
+      </form>
+    </div></main>
+  </div>
+
+  <!-- DASHBOARD -->
+  <div class="app" id="app" hidden></div>
+  <noscript><p style="padding:24px">Dashboard ini memerlukan JavaScript.</p></noscript>
+
+  <!-- Pustaka pihak ketiga (disertakan lokal agar berjalan offline) -->
+  <script src="js/vendor/chart.umd.min.js"></script>
+  <script src="js/vendor/xlsx.full.min.js"></script>
+  <script src="js/vendor/pdf.min.js"></script>
+  <script src="js/vendor/pdf.worker.min.js"></script>
+
+  <!-- Supabase -->
+  <script src="js/vendor/supabase.min.js"></script>
+  <script src="js/supabase-config.js"></script>
+
+  <!-- Autentikasi -->
+  <script src="js/auth.js"></script>
+  <script src="js/login.js"></script>
+
+  <!-- Konfigurasi dan data -->
+  <script src="js/config.js"></script>
+  <script src="data/asyst-data.js"></script>
+
+  <!-- Core -->
+  <script src="js/core/dates.js"></script>
+  <script src="js/core/model.js"></script>
+  <script src="js/core/analysis.js"></script>
+  <script src="js/core/importer.js"></script>
+  <script src="js/core/pdf-import.js"></script>
+  <script src="js/core/store.js"></script>
+
+  <!-- UI dan halaman -->
+  <script src="js/ui/ui.js"></script>
+  <script src="js/ui/motion.js"></script>
+  <script src="js/ui/charts.js"></script>
+  <script src="js/ui/command.js"></script>
+  <script src="js/pages/overview.js"></script>
+  <script src="js/pages/projects.js"></script>
+  <script src="js/pages/detail.js"></script>
+  <script src="js/pages/schedule.js"></script>
+  <script src="js/pages/analysis.js"></script>
+  <script src="js/pages/add-report.js"></script>
+
+  <!-- Aplikasi -->
+  <script src="js/app.js"></script>
+</body>
+</html>
