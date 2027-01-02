@@ -15,7 +15,7 @@ def inline_css(m):
 
 
 def inline_js(m):
-    src = m.group(1)
+    src = m.group(1).partition('?')[0]
     if demo_only and src == 'data/asyst-data.js':
         return '<!-- data laporan tidak disertakan (versi demo) -->'
     js = open(os.path.join(ROOT, src), encoding='utf-8').read().replace('</script', '<\\/script')

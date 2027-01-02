@@ -1,8 +1,4 @@
-/* Penyimpanan laporan tambahan di browser (IndexedDB).
- * Data laporan bawaan (data/asyst-data.js) tidak diubah; periode yang ditambahkan lewat "Tambah Laporan"
- * disimpan terpisah per periode lalu digabungkan saat dashboard dibuka.
- * Catatan: tersimpan hanya di browser & perangkat ini. Untuk dibagikan, gunakan tombol unduh di halaman Tambah Laporan.
- */
+/* Data bersama di Supabase. IndexedDB hanya untuk laporan versi lama. */
 (function (root) {
   'use strict';
   const DB = 'asyst-dashboard', STORE = 'periods', VER = 1;
@@ -84,44 +80,95 @@
     });
   }
 
-  /* Pemeriksaan hak akses untuk operasi tulis. ASYST_AUTH dibekukan (tidak dapat diganti dari luar).
-   * Catatan: ini lapisan frontend; data di IndexedDB hanya ada di browser ini. Batas keamanan data bersama
-   * adalah RLS Supabase (Tahap 3, saat data dipindah ke database). */
-  function requirePerm(perm) {
-    const auth = root.ASYST_AUTH;
-    if (!auth) return Promise.reject(new Error('Modul autentikasi tidak termuat.'));
-    try { auth.assert(perm); } catch (e) { return Promise.reject(e); }
-    return null;
+  const client = () => root.supabaseClient;
+  const reports = () => client().from('weekly_reports');
+  const pdfs = () => client().storage.from('weekly-reports');
+
+  async function list() {
+    const { data, error } = await reports().select('id, dashboard_data, storage_path')
+      .not('dashboard_data', 'is', null).order('id');
+    if (error) throw new Error('Laporan bersama tidak dapat dimuat. Periksa koneksi dan muat ulang.');
+    const records = data.map(row => {
+      const rec = sanitizeRecord(row.dashboard_data);
+      if (!rec || rec.id !== row.id) throw new Error('Data laporan tidak valid: ' + row.id);
+      return { ...rec, storagePath: row.storage_path };
+    });
+    // Laporan versi lama tetap lokal sampai PO mengunggah ulang PDF aslinya.
+    if (root.ASYST_AUTH.can('report:create')) {
+      const local = await tx('readonly', st => st.getAll()).catch(() => []);
+      const shared = new Set(records.map(r => r.id));
+      for (const row of local) {
+        const rec = sanitizeRecord(row);
+        if (rec && !shared.has(rec.id)) records.push({ ...rec, localOnly: true, storagePath: null });
+      }
+    }
+    return records.sort((a, b) => a.id.localeCompare(b.id));
   }
 
-  /* list(): untuk Project Officer sekaligus membersihkan record lawas di IndexedDB.
-   * Untuk Viewer hanya membaca (readonly) — Viewer tidak pernah mengubah penyimpanan. */
-  function list() {
-    const canWrite = !!(root.ASYST_AUTH && root.ASYST_AUTH.can('report:create'));
-    return open().then(db => new Promise((resolve, reject) => {
-      const t = db.transaction(STORE, canWrite ? 'readwrite' : 'readonly');
-      const st = t.objectStore(STORE);
-      const req = st.getAll();
-      let out = [];
-      req.onsuccess = () => {
-        out = (req.result || []).map(sanitizeRecord).filter(Boolean)
-          .sort((a, b) => a.id.localeCompare(b.id));
-        if (canWrite) { st.clear(); out.forEach(rec => st.put(rec)); }
-      };
-      req.onerror = () => reject(req.error || new Error('Gagal membaca laporan tersimpan.'));
-      t.oncomplete = () => resolve(out);
-      t.onerror = () => reject(t.error || new Error('Gagal membersihkan laporan tersimpan.'));
-      t.onabort = () => reject(t.error || new Error('Pembersihan penyimpanan dibatalkan.'));
-    })).catch(() => []);
+  async function versions() {
+    const { data, error } = await reports().select('id, storage_path')
+      .not('dashboard_data', 'is', null).order('id');
+    if (error) throw new Error('Sinkronisasi tertunda. Periksa koneksi.');
+    return data.map(row => row.storage_path).join('|');
   }
-  const put = rec => {
-    const denied = requirePerm('report:create'); if (denied) return denied;
+
+  async function discardPdf(path) {
+    if (!path) return;
+    try {
+      const { error } = await pdfs().remove([path]);
+      if (error) throw error;
+    } catch {
+      root.AsystUI.toast('PDF lama masih tersimpan di ruang privat. Hubungi admin.', 'warn');
+    }
+  }
+
+  async function put(rec, file, prior) {
+    root.ASYST_AUTH.assert('report:create');
     const clean = sanitizeRecord(rec);
-    if (!clean) return Promise.reject(new Error('Tidak ada data proyek Customer=ASYST yang valid untuk disimpan.'));
-    return tx('readwrite', st => st.put(clean));
-  };
-  const remove = id => { const denied = requirePerm('report:delete'); return denied || tx('readwrite', st => st.delete(id)); };
-  const clear = () => { const denied = requirePerm('report:delete'); return denied || tx('readwrite', st => st.clear()); };
+    if (!clean) throw new Error('Tidak ada data proyek ASYST yang valid.');
+    if (!file || file.size > 10485760) throw new Error('Pilih PDF berukuran maksimal 10 MB.');
+    const user = root.ASYST_AUTH.currentUser;
+    const path = clean.id + '/' + crypto.randomUUID() + '.pdf';
+    const upload = await pdfs().upload(path, file, { contentType: 'application/pdf', upsert: false });
+    if (upload.error) throw new Error('PDF gagal diunggah. Periksa koneksi dan ukuran PDF.');
+    if (root.ASYST_AUTH.currentUser !== user) throw new Error("Sesi berubah. Masuk kembali dan periksa laporan.");
+    const row = {
+      id: clean.id, label: clean.period.label, source_file: file.name,
+      replaces_base: clean.replacesBase, added_at: new Date(clean.addedAt).toISOString(),
+      uploaded_by: user.id, storage_path: path, dashboard_data: clean
+    };
+    // A path uniquely identifies the revision confirmed by the officer.
+    const previous = prior && prior.storagePath;
+    const query = previous
+      ? reports().update(row).eq('id', row.id).eq('storage_path', previous)
+      : reports().insert(row);
+    const result = await query.select('id');
+    if (result.error || !result.data.length) {
+      // On a network timeout the server may already have committed the row.
+      if (!result.error || (result.status >= 400 && result.status < 500)) await discardPdf(path);
+      if (!result.error || result.error.code === '23505') {
+        throw new Error('Periode berubah di perangkat lain. Muat ulang dan periksa kembali.');
+      }
+      throw new Error('Penyimpanan belum terkonfirmasi. Muat ulang sebelum mencoba lagi.');
+    }
+    if (prior && prior.localOnly) await tx('readwrite', st => st.delete(row.id)).catch(() => {});
+    await discardPdf(previous);
+  }
+
+  async function remove(rec) {
+    root.ASYST_AUTH.assert('report:delete');
+    if (rec.localOnly) return tx('readwrite', st => st.delete(rec.id));
+    const result = await reports().delete().eq('id', rec.id).eq('storage_path', rec.storagePath).select('id');
+    if (result.error || !result.data.length) throw new Error('Gagal menghapus. Muat ulang untuk memeriksa versi terbaru.');
+    await discardPdf(rec.storagePath);
+  }
+
+  async function download(rec) {
+    root.ASYST_AUTH.assert('report:create');
+    const { data, error } = await pdfs().download(rec.storagePath);
+    if (error) throw new Error('PDF tidak dapat diunduh. Muat ulang dan coba lagi.');
+    root.AsystUI.download(rec.period.sourceFile, data, 'application/pdf');
+  }
 
   /* Gabungkan dataset dasar dengan periode tambahan yang telah disaring. Record lama yang
    * tidak memiliki snapshot ASYST valid diabaikan dan tidak boleh mengosongkan periode dasar. */
@@ -166,5 +213,5 @@
     return ds;
   }
 
-  root.AsystStore = Object.freeze({ list, put, remove, clear, merge });
+  root.AsystStore = Object.freeze({ list, versions, put, remove, download, merge });
 })(window);

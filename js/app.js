@@ -219,20 +219,52 @@
     finally { CH.entrance = false; }
   }
 
-  /* Muat ulang data laporan = data bawaan + laporan tambahan dari penyimpanan browser */
+  let signature = '';
+  let checking = false;
+  let offline = false;
+  function signatureOf(records) {
+    return records.filter(r => !r.localOnly).map(r => r.storagePath).join('|');
+  }
+
   async function reloadReport(focusPeriod) {
-    if (!active) return;
-    let recs = [];
-    try { recs = await root.AsystStore.list(); } catch (e) { recs = []; }
+    const session = runId;
+    const recs = await root.AsystStore.list();
+    if (!active || session !== runId) return;
+    const period = state.period;
+    const latest = state.model.periods.at(-1).id;
+    const filters = state.filters;
     state.datasets.report = root.AsystStore.merge(state.datasets.reportBase, recs);
     if (state.datasetKey === 'report' || focusPeriod) {
-      const keepFilters = Object.assign({}, state.filters);
       U.loadDataset('report');
-      state.filters = keepFilters;
-      if (focusPeriod && state.model.periods.some(p => p.id === focusPeriod)) state.period = focusPeriod;
+      state.filters = filters;
+      const selected = focusPeriod || (period !== latest ? period : null);
+      if (state.model.periods.some(p => p.id === selected)) state.period = selected;
     }
-    if (active) render();
+    signature = signatureOf(recs);
+    render();
   }
+
+  async function syncViewer() {
+    if (!active || checking || document.hidden || AUTH().role !== 'viewer') return;
+    const session = runId;
+    checking = true;
+    try {
+      const current = await root.AsystStore.versions();
+      if (!active || session !== runId) return;
+      if (current !== signature) {
+        await reloadReport();
+        if (session === runId) U.toast('Laporan mingguan telah diperbarui.', 'success');
+      }
+      offline = false;
+    } catch (e) {
+      if (!offline && session === runId) U.toast(e.message, 'warn');
+      offline = true;
+    } finally {
+      checking = false;
+    }
+  }
+  setInterval(syncViewer, 30000);
+  document.addEventListener('visibilitychange', syncViewer);
 
   /* ---------- Siklus hidup aplikasi ----------
    * start(): dipanggil setiap kali pengguna terautentikasi (login / sesi dipulihkan).
@@ -251,8 +283,8 @@
   }
 
   async function start() {
-    const my = ++runId;
     if (active) stop();
+    const my = ++runId;
     try { if (document.fonts && document.fonts.ready) await Promise.race([document.fonts.ready, new Promise(r => setTimeout(r, 800))]); } catch (e) { /* abaikan */ }
     if (my !== runId) return;
     if (!chartsReady) { CH.base(); chartsReady = true; }
@@ -261,8 +293,15 @@
     state.datasets.reportBase = root.ASYST_DATA;
     state.datasets.report = root.ASYST_DATA;
     state.refDate = U.todayISO();
-    try { const recs = await root.AsystStore.list(); state.datasets.report = root.AsystStore.merge(state.datasets.reportBase, recs); }
-    catch (e) { console.warn('[ASYST] Penyimpanan browser tidak tersedia:', e); }
+    try {
+      const records = await root.AsystStore.list();
+      if (my !== runId) return;
+      signature = signatureOf(records);
+      state.datasets.report = root.AsystStore.merge(state.datasets.reportBase, records);
+    } catch (e) {
+      if (my === runId) appError('<h3>Laporan belum tersedia</h3><p>' + esc(e.message) + '</p>');
+      return;
+    }
     if (my !== runId) return;
     try { U.loadDataset('report'); }
     catch (e) { appError('<h3>Dataset tidak valid</h3><p>' + esc((e.details || [e.message]).slice(0, 5).join('; ')) + '</p>'); return; }

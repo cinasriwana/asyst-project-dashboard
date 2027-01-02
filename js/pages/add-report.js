@@ -7,7 +7,24 @@
   let saved = [];     // daftar periode tambahan tersimpan
   let msg = null;
 
-  async function refreshSaved() { saved = await S.list(); }
+  let busy = false;
+  async function refreshSaved() {
+    const session = seq;
+    const rows = await S.list();
+    if (session === seq) saved = rows;
+  }
+
+  async function perform(el, action) {
+    if (busy) { U.toast('Tunggu proses sebelumnya selesai.', 'info'); return; }
+    busy = true;
+    try {
+      await action();
+    } catch (e) {
+      if (el.isConnected) U.toast(e.message, 'error');
+    } finally {
+      busy = false;
+    }
+  }
 
   function render(el) {
     const m = state.model;
@@ -20,7 +37,7 @@
       '<div class="step"><span class="num">2</span><div><strong>Periksa hasil baca</strong></div></div>' +
       '<div class="step"><span class="num">3</span><div><strong>Simpan</strong></div></div></div>' +
       '<label class="dropzone big" id="dz"><input type="file" id="fi" multiple accept="application/pdf,.pdf" hidden>' +
-      '<div class="dz-icon">' + U.icon('upload') + '</div><div class="dz-title">Seret file PDF laporan ke sini</div><div class="muted">atau <span class="link">pilih file</span> · bisa beberapa file sekaligus · diproses di komputer Anda, tidak diunggah ke server</div></label>' +
+      '<div class="dz-icon">' + U.icon('upload') + '</div><div class="dz-title">Seret file PDF laporan ke sini</div><div class="muted">atau <span class="link">pilih file</span> · bisa beberapa file sekaligus · maksimal 10 MB per PDF · unggahan dimulai setelah Anda memilih Simpan</div></label>' +
       '</div></section>' +
       jobs.map((j, i) => jobCard(j, i, m)).join('') +
       savedPanel(m) +
@@ -28,7 +45,7 @@
       '<div><h4>Yang dibaca otomatis</h4><ul class="list-notes"><li><strong>Tabel High Level Update</strong> — Backlog / In Progress / Done (dibaca dari warna label), STATUS, UAT DATE, PLAN RELEASE. Hanya nomor PMO dengan Customer=ASYST pada master Excel yang diterima; baris Garuda / Garuda Group / Non Garuda diabaikan.</li>' +
       '<li><strong>Slide detail proyek ASYST</strong> — tabel Deliverable/Milestone, Catatan, Next Actions, Risk. Data detail yang tidak dapat dibaca otomatis akan ditandai dan perlu diverifikasi.</li></ul></div>' +
       '<div><h4>Yang tetap perlu dicek</h4><ul class="list-notes"><li>Slide berupa <strong>gambar/screenshot</strong> (mis. kurva-S, gantt) tidak bisa dibaca — akan ditandai.</li><li>Tanggal <strong>realisasi</strong> hanya diambil bila tertulis jelas di catatan (mis. "UAT [Done, 11 Sept 26]").</li>' +
-      '<li>Data tersimpan di <strong>browser ini</strong>. Agar rekan lain ikut melihat, unduh <em>dashboard satu file terbaru</em> atau berkas data, lalu bagikan.</li></ul></div></div></div></section>';
+      '<li>Data laporan tersedia bagi Viewer setelah disimpan. Hanya Project Officer yang dapat mengunduh PDF asli.</li></ul></div></div></div></section>';
     bind(el);
   }
 
@@ -36,8 +53,9 @@
     if (j.status === 'reading') return '<section class="panel"><div class="panel-body"><div class="flex"><strong>' + esc(j.file.name) + '</strong><span class="muted">membaca halaman ' + (j.progress || 0) + ' dari ' + (j.total || '…') + '</span></div><div class="track-lg"><span style="width:' + (j.total ? Math.round(j.progress / j.total * 100) : 5) + '%"></span></div></div></section>';
     if (j.status === 'error') return '<section class="panel"><div class="panel-body"><div class="banner warn">' + U.icon('warn') + '<div><strong>' + esc(j.file.name) + '</strong> gagal dibaca: ' + esc(j.error) + '</div></div><button class="btn small" data-act="drop" data-i="' + i + '">Tutup</button></div></section>';
     if (j.status === 'saved') return '';
+    if (j.status === 'saving') return '<div class="banner">Menyimpan ' + esc(j.periodLabel) + '…</div>';
     const ex = j.ex;
-    const exists = m.periods.some(p => p.id === j.periodId);
+    const exists = state.datasets.reportBase.periods.some(p => p.id === j.periodId) || saved.some(r => r.id === j.periodId);
     const prevPer = m.periods.filter(p => p.id < j.periodId).pop();
     const hl = ex.highLevel;
     const newProjects = hl.filter(r => !m.projectById.has(r.projectId));
@@ -79,15 +97,10 @@
     const selected = String(sel || '');
     const match = /^(\d{4})-(\d{2})-W([1-5])$/.exec(selected);
 
-    const endYear = match
-      ? Math.max(+match[1], startYear)
-      : startYear;
-
-    const endMonth = match
-      ? ( +match[1] === startYear
-          ? Math.max(+match[2], startMonth)
-          : +match[2])
-      : 8;
+    // A failed filename detection must not prevent choosing a later month.
+    const now = new Date();
+    const endYear = Math.max(startYear, now.getFullYear(), match ? Number(match[1]) : 0);
+    const endMonth = 12;
 
     const options = [];
 
@@ -130,14 +143,13 @@
 
   function savedPanel(m) {
     const singleFile = !!root.__ASYST_SOURCE_HTML;
-    return '<section class="panel"><div class="panel-head"><div><h2>Laporan yang ditambahkan di browser ini</h2></div>' +
+    return '<section class="panel"><div class="panel-head"><div><h2>Laporan tambahan</h2></div>' +
       '<div class="actions">' + (singleFile ? '<button class="btn primary" id="dlHtml">' + U.icon('download') + ' Unduh dashboard terbaru (1 file)</button>' : '') +
       '<button class="btn" id="dlJs">' + U.icon('download') + ' Unduh berkas data (asyst-data.js)</button><button class="btn" id="dlXlsx">Unduh Excel</button></div></div>' +
       (saved.length ? '<div class="table-wrap"><table class="tbl compact"><thead><tr><th>Periode</th><th>Berkas sumber</th><th class="num">Proyek</th><th class="num">Milestone</th><th>Ditambahkan</th><th></th></tr></thead><tbody>' +
-        saved.map(r => '<tr><td><strong>' + esc(r.period.label) + '</strong>' + (r.replacesBase ? ' <span class="badge b-yellow plain">mengganti data bawaan</span>' : '') + '</td><td>' + esc(r.period.sourceFile) + '</td><td class="num">' + r.snapshots.length + '</td><td class="num">' + r.milestones.length + '</td><td>' + esc(new Date(r.addedAt).toLocaleString('id-ID')) + '</td><td><button class="btn small danger" data-del="' + esc(r.id) + '">Hapus</button></td></tr>').join('') + '</tbody></table></div>'
+        saved.map(r => '<tr><td><strong>' + esc(r.period.label) + '</strong>' + (r.replacesBase ? ' <span class="badge b-yellow plain">mengganti data bawaan</span>' : '') + '</td><td>' + esc(r.period.sourceFile) + '</td><td class="num">' + r.snapshots.length + '</td><td class="num">' + r.milestones.length + '</td><td>' + esc(new Date(r.addedAt).toLocaleString('id-ID')) + '</td><td>' + (r.localOnly ? '<span class="badge b-yellow">Lokal</span> ' : '<button class="btn small" data-pdf="' + esc(r.id) + '">Unduh PDF</button> ') + '<button class="btn small danger" data-del="' + esc(r.id) + '">Hapus</button></td></tr>').join('') + '</tbody></table></div>'
         : '<div class="empty">Belum ada laporan tambahan.</div>') +
-      '<div class="footnote">' + (singleFile ? '<strong>Membagikan ke rekan:</strong> klik "Unduh dashboard terbaru (1 file)" — file HTML baru sudah berisi semua laporan, tinggal dikirim. ' : '<strong>Membagikan ke rekan:</strong> unduh berkas data lalu ganti <code>data/asyst-data.js</code> di folder dashboard dengan berkas tersebut, kemudian bagikan foldernya. ') +
-      'Penyimpanan browser bisa terhapus bila riwayat/cache browser dibersihkan, jadi simpan juga hasil unduhan.</div></section>';
+      '<div class="footnote">Laporan bersama tersimpan di Supabase. Untuk membagikan laporan berlabel Lokal, pilih kembali PDF asli lalu simpan pada periode yang sama.</div></section>';
   }
 
   function bind(el) {
@@ -152,18 +164,36 @@
       const ev = b.tagName === 'BUTTON' ? 'click' : 'change';
       b.addEventListener(ev, () => {
         if (act === 'drop') { jobs.splice(+b.dataset.i, 1); render(el); }
-        else if (act === 'period') { j.periodId = b.value; j.periodLabel = root.AsystImporter.periodLabel(b.value); j.periodNote = null; render(el); }
-        else if (act === 'confirm') { j.confirmReplace = b.checked; render(el); }
+        else if (act === 'period') { j.confirmReplace = false; j.periodId = b.value; j.periodLabel = root.AsystImporter.periodLabel(b.value); j.periodNote = null; render(el); }
+        else if (act === 'confirm') { j.confirmReplace = b.checked; j.confirmedPath = saved.find(r => r.id === j.periodId)?.storagePath; render(el); }
         else if (act === 'details') { j.includeDetails = b.checked; }
-        else if (act === 'save') save(j, el);
+        else if (act === 'save') perform(el, async () => {
+          j.status = 'saving';
+          render(el);
+          try {
+            await save(j, el);
+          } finally {
+            if (j.status === 'saving' && jobs.includes(j)) {
+              j.status = 'done';
+              if (el.isConnected && location.hash.startsWith('#/add')) render(el);
+            }
+          }
+        });
       });
     });
-    U.$$('[data-del]', el).forEach(b => b.addEventListener('click', async () => {
-      if (!allowed('report:delete', el)) return;
-      if (!(await U.confirmDialog({ title: 'Hapus laporan ' + b.dataset.del + '?', message: 'Laporan ini dihapus dari penyimpanan browser ini. Data bawaan dashboard tidak terpengaruh.', confirmText: 'Hapus laporan', tone: 'danger', icon: 'trash' }))) return;
-      await S.remove(b.dataset.del); await root.AsystApp.reloadReport(); await refreshSaved();
-      msg = { ok: true, html: 'Laporan ' + esc(b.dataset.del) + ' dihapus dari browser ini.' }; render(el);
+    U.$$('[data-pdf]', el).forEach(b => b.addEventListener('click', () => {
+      perform(el, () => S.download(saved.find(r => r.id === b.dataset.pdf)));
     }));
+    U.$$('[data-del]', el).forEach(b => b.addEventListener('click', () => perform(el, async () => {
+      if (!allowed('report:delete', el)) return;
+      const rec = saved.find(r => r.id === b.dataset.del);
+      const message = rec.localOnly ? 'Hapus laporan lokal dari perangkat ini?' :
+        'PDF asli dan data laporan ini akan dihapus dari penyimpanan bersama untuk semua pengguna.';
+      if (!await U.confirmDialog({ title: 'Hapus laporan ' + rec.period.label + '?', message, confirmText: 'Hapus laporan', tone: 'danger', icon: 'trash' })) return;
+      await S.remove(rec);
+      msg = { ok: true, html: 'Laporan ' + esc(rec.period.label) + ' dihapus.' };
+      await root.AsystApp.reloadReport();
+    })));
     const dj = U.$('#dlJs', el); if (dj) dj.addEventListener('click', downloadDataJs);
     const dx = U.$('#dlXlsx', el); if (dx) dx.addEventListener('click', downloadXlsx);
     const dh = U.$('#dlHtml', el); if (dh) dh.addEventListener('click', downloadHtml);
@@ -181,6 +211,7 @@
     if (!pdfs.length) { msg = { ok: false, html: 'Pilih file berformat PDF.' }; render(el); return; }
     msg = null;
     for (const file of pdfs) {
+      if (file.size > 10485760) { msg = { ok: false, html: esc(file.name) + " melebihi batas 10 MB." }; render(el); continue; }
       const j = { file, status: 'reading', progress: 0, total: 0, includeDetails: true, confirmReplace: false };
       jobs.unshift(j); render(el);
       try {
@@ -208,11 +239,18 @@
       render(el);
     }
   }
-  function nextPeriodId() { const ps = state.model.periods; const l = ps[ps.length - 1].id; const [y, mo, w] = l.split('-'); const n = +w.slice(1) + 1; return n <= 5 ? y + '-' + mo + '-W' + n : y + '-' + String(+mo + 1).padStart(2, '0') + '-W1'; }
+  function nextPeriodId() {
+    const [year, month, week] = state.model.periods.at(-1).id.split('-');
+    const number = Number(week.slice(1));
+    if (number < 5) return year + '-' + month + '-W' + (number + 1);
+    const next = new Date(Date.UTC(Number(year), Number(month), 1));
+    return next.toISOString().slice(0, 7) + '-W1';
+  }
 
   async function save(j, el) {
     if (!allowed('report:create', el)) return;
     const base = state.datasets.reportBase;
+    const session = root.ASYST_AUTH.currentUser;
     const rec = P.toRecords(j.ex, j.periodId, state.model.projects, { includeDetails: j.includeDetails });
     rec.projects.forEach(p => { p.group = 'ASYST Internal'; p.pms = root.asystCanonicalPMs(p.pm); p.pm = p.pms.join(' & ') || null; });
     // Proyek yang sudah dikenal dari laporan tersimpan lain (bukan dataset dasar) tidak diulang oleh
@@ -228,14 +266,22 @@
     try {
       // validasi sebelum simpan, bersama laporan tambahan lain yang sudah tersimpan
       root.AsystModel.build(S.merge(base, saved.filter(r => r.id !== record.id).concat(record)));
-      await S.put(record);
-    } catch (e) { msg = { ok: false, html: 'Gagal menyimpan: ' + esc(e.details ? e.details.slice(0, 3).join('; ') : e.message) }; render(el); return; }
+      const prior = saved.find(r => r.id === record.id);
+      if ((prior || record.replacesBase) && (!j.confirmReplace || prior?.storagePath !== j.confirmedPath)) {
+        throw new Error('Periksa dan konfirmasi penggantian periode ini terlebih dahulu.');
+      }
+      await S.put(record, j.file, prior);
+    } catch (e) { msg = { ok: false, html: 'Gagal menyimpan: ' + esc(e.details ? e.details.slice(0, 3).join('; ') : e.message) }; return; }
+    if (session !== root.ASYST_AUTH.currentUser) return;
     j.status = 'saved';
-    await root.AsystApp.reloadReport(j.periodId);
-    await refreshSaved();
+
     msg = { ok: true, html: '<strong>Laporan ' + esc(j.periodLabel) + ' tersimpan.</strong> ' + rec.snapshots.length + ' proyek, ' + rec.milestones.length + ' milestone, ' + rec.notes.length + ' catatan. <a href="#/overview">Lihat Overview</a>' };
     jobs = jobs.filter(x => x.status !== 'saved');
-    render(el);
+    try {
+      await root.AsystApp.reloadReport(record.id);
+    } catch {
+      U.toast('Laporan tersimpan. Muat ulang untuk menampilkan data terbaru.', 'warn');
+    }
   }
 
   function currentReportDataset() { return S.merge(state.datasets.reportBase, saved); }
@@ -272,7 +318,9 @@
       if (!root.ASYST_AUTH.can('report:create')) { el.innerHTML = ''; return; }
       const my = ++seq;
       el.innerHTML = '<div class="empty">Memuat…</div>';
-      refreshSaved().then(() => { if (my === seq && el.isConnected && /^#\/add/.test(location.hash)) render(el); });
+      refreshSaved().then(() => { if (my === seq && el.isConnected && /^#\/add/.test(location.hash)) render(el); }).catch(e => {
+        if (my === seq && el.isConnected) el.innerHTML = '<div class="banner warn">' + esc(e.message) + '</div>';
+      });
     },
     reset: () => { jobs = []; saved = []; msg = null; seq++; },
   };
